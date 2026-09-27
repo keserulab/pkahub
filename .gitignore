@@ -14,5 +14,6 @@ migrations/
 
 #misc
 todolist*
-molimages/*
-flatfiles/*
+#generated into static/home/ (MOLIMAGE_DIR, FLATFILE_DIR in pkahub/settings.py)
+**/molimages/
+**/flatfiles/

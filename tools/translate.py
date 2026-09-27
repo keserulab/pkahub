@@ -124,21 +124,30 @@ def expmacropka_qs_to_internaldict(expmacropka_qs):
                         "pka_value": float,
                         "charge_state_pre": int,
                         "charge_state_post": int,
-                        "data_source": str
+                        "data_source": str,
+                        "rawdataID": str,
+                        "temperature": float or None,
+                        "ionic_strength": float or None,
+                        "assignment_method": str,
+                        "assignment_error": float or None,
+                        "primary_source": str
                     }
                 ]
             }
         }
 
     Note: Unlike molecule_qs_to_internaldict, this function only includes
-          macro_pka_values that are present in the input queryset.
+          macro_pka_values that are present in the input queryset, and it keeps
+          every datapoint (no deduplication), so flatfiles contain one row per
+          ExperimentalMacroPka entry.
     """
     # Optimize the queryset with select_related and prefetch_related
     expmacropka_qs = expmacropka_qs.select_related(
         'pre_charge_macrostate__molecule',
         'post_charge_macrostate',
-        'dataset__source'
-    )
+        'dataset__source',
+        'primary_source'
+    ).order_by('id')
 
     # Build a dictionary to collect data by molecule
     molecules_data = {}
@@ -153,20 +162,29 @@ def expmacropka_qs_to_internaldict(expmacropka_qs):
         if molid not in molecules_data:
             molecules_data[molid] = {
                 'molecule': molecule,
-                'macro_pka_values': [],
-                'seen_pkas': set()
+                'macro_pka_values': []
             }
 
-        # Add pKa value if not duplicate
-        key = (pka.pka_value, pka.pre_charge_macrostate.charge, pka.post_charge_macrostate.charge)
-        if key not in molecules_data[molid]['seen_pkas']:
-            molecules_data[molid]['seen_pkas'].add(key)
-            molecules_data[molid]['macro_pka_values'].append({
-                'pka_value': pka.pka_value,
-                'charge_state_pre': pka.pre_charge_macrostate.charge,
-                'charge_state_post': pka.post_charge_macrostate.charge,
-                'data_source': pka.dataset.name if pka.dataset else '' #pka.dataset.source.name if pka.dataset and pka.dataset.source else ''
-            })
+        # primary source falls back to the source of the dataset if not set on the datapoint
+        if pka.primary_source:
+            primary_source = pka.primary_source.name
+        elif pka.dataset and pka.dataset.source:
+            primary_source = pka.dataset.source.name
+        else:
+            primary_source = ''
+
+        molecules_data[molid]['macro_pka_values'].append({
+            'pka_value': pka.pka_value,
+            'charge_state_pre': pka.pre_charge_macrostate.charge,
+            'charge_state_post': pka.post_charge_macrostate.charge,
+            'data_source': pka.dataset.name if pka.dataset else '', #pka.dataset.source.name if pka.dataset and pka.dataset.source else ''
+            'rawdataID': pka.rawdataID,
+            'temperature': pka.temperature,
+            'ionic_strength': pka.ionic_strength,
+            'assignment_method': pka.state_assignment_method,
+            'assignment_error': pka.assignment_error,
+            'primary_source': primary_source
+        })
 
     # Now build the final result dictionary with microspecies
     result = {}
@@ -369,6 +387,24 @@ def internaldict_to_molvis_input(internaldict):
         'transitions': transitions
     }
 
+# optional per-datapoint fields (only filled by expmacropka_qs_to_internaldict), with their polars dtypes
+EXTRA_PKA_FIELDS = {
+    'rawdataID': pl.Utf8,
+    'temperature': pl.Float64,
+    'ionic_strength': pl.Float64,
+    'assignment_method': pl.Utf8,
+    'assignment_error': pl.Float64,
+    'primary_source': pl.Utf8,
+}
+
+def get_extra_pka_fields(internaldict):
+    """Return the EXTRA_PKA_FIELDS names present in the macro_pka_values of internaldict."""
+    present = set()
+    for mol_data in internaldict.values():
+        for pka_data in mol_data['macro_pka_values']:
+            present.update(pka_data.keys())
+    return [field for field in EXTRA_PKA_FIELDS if field in present]
+
 def internaldict_to_json_dict(internaldict):
     """
     Convert internal dictionary format to JSON-serializable list format.
@@ -446,6 +482,8 @@ def internaldict_to_pldf(internaldict):
             - microspecies_post (str): comma-separated SMILES
             - molid (str)
             - smiles (str)
+            - EXTRA_PKA_FIELDS columns (rawdataID, temperature, ...), only if present
+              in the internaldict (output from expmacropka_qs_to_internaldict)
 
     Raises:
         ImportError: If polars is not installed
@@ -460,6 +498,8 @@ def internaldict_to_pldf(internaldict):
     microspecies_post_list = []
     molids = []
     smiles_list = []
+    extra_fields = get_extra_pka_fields(internaldict)
+    extra_columns = {field: [] for field in extra_fields}
 
     for molid, mol_data in internaldict.items():
         # Group microspecies by charge state for quick lookup
@@ -488,8 +528,11 @@ def internaldict_to_pldf(internaldict):
             molids.append(molid)
             smiles_list.append(mol_data['smiles'])
 
+            for field in extra_fields:
+                extra_columns[field].append(pka_data.get(field))
+
     # Create Polars DataFrame with explicit schema
-    df = pl.DataFrame({
+    columns = {
         'pka_value': pl.Series(pka_values, dtype=pl.Float64),
         'data_source': pl.Series(data_sources, dtype=pl.Utf8),
         'charge_state_pre': pl.Series(charge_states_pre, dtype=pl.Int64),
@@ -498,7 +541,10 @@ def internaldict_to_pldf(internaldict):
         'microspecies_post': pl.Series(microspecies_post_list, dtype=pl.Utf8),
         'molid': pl.Series(molids, dtype=pl.Utf8),
         'smiles': pl.Series(smiles_list, dtype=pl.Utf8)
-    })
+    }
+    for field in extra_fields:
+        columns[field] = pl.Series(extra_columns[field], dtype=EXTRA_PKA_FIELDS[field])
+    df = pl.DataFrame(columns)
 
     return df
 
@@ -519,11 +565,14 @@ def internaldict_to_mollist(internaldict):
             - charge_state_pre: comma-separated list of pre charge states
             - charge_state_post: comma-separated list of post charge states
             - data_source: comma-separated list of data sources
+            - EXTRA_PKA_FIELDS properties (rawdataID, temperature, ...), only if present
+              in the internaldict (output from expmacropka_qs_to_internaldict)
 
     Note: All comma-separated property values correspond to entries in the same
-          macro_pka_values list from the internaldict.
+          macro_pka_values list from the internaldict. Missing values are empty strings.
     """
     mol_list = []
+    extra_fields = get_extra_pka_fields(internaldict)
 
     for molid, mol_data in internaldict.items():
         # Create RDKit mol object from SMILES
@@ -556,6 +605,10 @@ def internaldict_to_mollist(internaldict):
         mol.SetProp('charge_state_pre', ','.join(charge_states_pre))
         mol.SetProp('charge_state_post', ','.join(charge_states_post))
         mol.SetProp('data_source', ','.join(data_sources))
+
+        for field in extra_fields:
+            values = [pka_data.get(field) for pka_data in mol_data['macro_pka_values']]
+            mol.SetProp(field, ','.join('' if value is None else str(value) for value in values))
 
         mol_list.append(mol)
 
