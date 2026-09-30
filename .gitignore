@@ -9,7 +9,6 @@ __pycache__/*
 
 #django stuff:
 logs/
-migrations/
 *.log
 
 #misc

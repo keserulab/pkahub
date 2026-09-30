@@ -109,6 +109,7 @@ class Command(BaseCommand):
             microspecies_dict[molid][charge].add(mp.smiles)
 
         microspecies_to_create = []
+        MOLIMAGE_DIR.mkdir(parents=True, exist_ok=True)
 
         num_processed=0
         for smiles, molid, free_energy in zip(smiles_list, molid_list, free_energy_list):
