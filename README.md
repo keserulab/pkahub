@@ -79,4 +79,7 @@ Levente Sipos-Szabó, Dávid Bajusz, György T. Balogh, György M. Keserű;
 
 ## License
 
-The license of this repository applies only to the source code of the pKaHub application and does not apply to the distributed datasets. These datasets may be subject to different licensing terms depending on their respective sources. The authors impose no additional restrictions on the use, redistribution, or modification of these datasets beyond those required by the licenses or terms of their original sources.
+The license of this repository applies only to the source code of the pKaHub application and does not apply to the distributed datasets. These datasets may be subject to different licensing terms depending on their respective sources. The authors impose no additional restrictions on the use, redistribution, or modification of these datasets beyond those required by the licenses or terms of their original sources. The authors accept no responsibility or liability for
+any use of the datasets or for any consequences, damages, or decisions
+arising from such use. The user is solely responsible for ensuring that their
+use of the data complies with the licenses or terms of the original data sources.
